@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>🎲 주사위 굴리기</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Jua&display=swap');
+*{box-sizing:border-box;margin:0;padding:0;}
+body{
+  font-family:'Jua',sans-serif;
+  background:#f0f4f8;
+  min-height:100vh;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:20px;
+  text-align:center;
+}
+
+h1{font-size:28px;color:#0d1b2a;margin-bottom:6px;}
+.subtitle{font-size:14px;color:#5a6a80;margin-bottom:32px;font-weight:700;}
+
+/* 모둠 선택 */
+.team-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;width:100%;max-width:360px;margin-bottom:32px;}
+.team-btn{
+  padding:18px 10px;border-radius:16px;border:3px solid transparent;
+  font-family:'Jua',sans-serif;font-size:18px;font-weight:900;
+  cursor:pointer;transition:all .18s;background:#fff;
+  box-shadow:0 2px 8px rgba(0,0,0,.08);color:#0d1b2a;
+}
+.team-btn.selected{border-color:#d42b4a;background:#fff0f2;transform:scale(1.06);}
+.team-btn:active{transform:scale(.96);}
+
+/* 주사위 */
+.dice-wrap{margin-bottom:24px;}
+#diceEmoji{font-size:100px;display:block;line-height:1;filter:drop-shadow(0 4px 12px rgba(0,0,0,.2));}
+#diceEmoji.rolling{animation:roll .7s cubic-bezier(.36,.07,.19,.97);}
+@keyframes roll{
+  0%{transform:rotate(0) scale(.6);}
+  25%{transform:rotate(-30deg) scale(1.4);}
+  50%{transform:rotate(20deg) scale(1.1);}
+  75%{transform:rotate(-15deg) scale(1.25);}
+  100%{transform:rotate(0) scale(1);}
+}
+#diceNum{font-size:64px;color:#d42b4a;margin:10px 0;min-height:78px;font-weight:900;}
+
+/* 굴리기 버튼 */
+#rollBtn{
+  width:100%;max-width:360px;padding:22px;
+  background:#d42b4a;color:#fff;border:none;border-radius:18px;
+  font-family:'Jua',sans-serif;font-size:22px;font-weight:900;
+  cursor:pointer;transition:all .18s;
+  box-shadow:0 6px 20px rgba(212,43,74,.35);
+}
+#rollBtn:hover{background:#b01e39;}
+#rollBtn:active{transform:scale(.96);}
+#rollBtn:disabled{background:#b0bec5;box-shadow:none;cursor:not-allowed;}
+
+/* 상태 메시지 */
+#statusMsg{margin-top:18px;font-size:15px;color:#5a6a80;min-height:24px;font-weight:700;}
+#statusMsg.success{color:#0d8c50;}
+#statusMsg.error{color:#d42b4a;}
+
+/* 연결 상태 */
+.conn-dot{
+  width:10px;height:10px;border-radius:50%;background:#b0bec5;
+  display:inline-block;margin-right:6px;
+}
+.conn-dot.ok{background:#0d8c50;}
+#connLabel{font-size:12px;color:#5a6a80;margin-top:12px;display:flex;align-items:center;justify-content:center;gap:4px;font-weight:700;}
+</style>
+</head>
+<body>
+
+<h1>🎲 주사위 굴리기</h1>
+<p class="subtitle">우리 모둠을 선택하고 주사위를 굴리세요!</p>
+
+<!-- 모둠 선택 -->
+<div class="team-grid" id="teamGrid"></div>
+
+<!-- 주사위 -->
+<div class="dice-wrap">
+  <span id="diceEmoji">🎲</span>
+  <div id="diceNum">—</div>
+</div>
+
+<button id="rollBtn" onclick="rollDice()">🎲 주사위 굴리기!</button>
+<div id="statusMsg"></div>
+<div id="connLabel"><span class="conn-dot" id="connDot"></span><span id="connTxt">Firebase 연결 중...</span></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+const FB_CONFIG = {
+  apiKey: "AIzaSyDj3gm9tJTLDeqOJbjHPVt4HvN5Y5-27YY",
+  authDomain: "classboard-4c600.firebaseapp.com",
+  databaseURL: "https://classboard-4c600-default-rtdb.firebaseio.com",
+  projectId: "classboard-4c600",
+  storageBucket: "classboard-4c600.firebasestorage.app",
+  messagingSenderId: "708377953758",
+  appId: "1:708377953758:web:071c2e8871d6990ca3094f"
+};
+
+const app = initializeApp(FB_CONFIG);
+const db  = getDatabase(app);
+
+const DEMOJI = ['⚀','⚁','⚂','⚃','⚄','⚅'];
+const TEAM_ICONS  = ['🚗','✈️','🚲','👟','🚀','🛸'];
+const TEAM_COLORS = ['#d42b4a','#1255b0','#0d8c50','#c97f00','#5500d4','#c45000'];
+
+let teams = [
+  {name:'1모둠',icon:'🚗',color:'#d42b4a'},
+  {name:'2모둠',icon:'✈️',color:'#1255b0'},
+  {name:'3모둠',icon:'🚲',color:'#0d8c50'},
+  {name:'4모둠',icon:'👟',color:'#c97f00'},
+];
+let selectedTeam = -1;
+let rolling = false;
+let diceFaces = 6;
+
+// Firebase에서 교사 게임 상태 수신 (팀 목록 동기화)
+onValue(ref(db,'game/state'), (snap)=>{
+  const d = snap.val();
+  if(d && d.teams) {
+    teams = d.teams;
+    diceFaces = d.diceFaces || 6;
+    renderTeams();
+  }
+  // 연결 확인
+  document.getElementById('connDot').classList.add('ok');
+  document.getElementById('connTxt').textContent = 'Firebase 연결됨 ✓';
+});
+
+function renderTeams(){
+  const grid = document.getElementById('teamGrid');
+  grid.innerHTML = teams.map((t,i) => `
+    <button class="team-btn ${selectedTeam===i?'selected':''}"
+      style="${selectedTeam===i?`background:${t.color}22;border-color:${t.color};`:''}"
+      onclick="selectTeam(${i})">
+      ${t.icon} ${t.name}
+    </button>
+  `).join('');
+}
+window.selectTeam = function(i){
+  selectedTeam = i;
+  renderTeams();
+  setStatus('','');
+};
+
+window.rollDice = function(){
+  if(rolling) return;
+  if(selectedTeam < 0){ setStatus('모둠을 먼저 선택해 주세요!','error'); return; }
+  rolling = true;
+  document.getElementById('rollBtn').disabled = true;
+
+  const de = document.getElementById('diceEmoji');
+  const ne = document.getElementById('diceNum');
+  de.classList.add('rolling');
+
+  const iv = setInterval(()=>{
+    const r = Math.floor(Math.random()*diceFaces)+1;
+    de.textContent = DEMOJI[Math.min(r-1,5)];
+    ne.textContent = r;
+  },70);
+
+  setTimeout(()=>{
+    clearInterval(iv);
+    de.classList.remove('rolling');
+    const roll = Math.floor(Math.random()*diceFaces)+1;
+    de.textContent = DEMOJI[Math.min(roll-1,5)];
+    ne.textContent = roll;
+
+    // Firebase에 결과 전송
+    set(ref(db,'game/dice'),{
+      teamIdx: selectedTeam,
+      teamName: teams[selectedTeam]?.name,
+      roll: roll,
+      ts: Date.now()
+    }).then(()=>{
+      setStatus(`✅ ${teams[selectedTeam]?.icon} ${teams[selectedTeam]?.name} — 🎲${roll} 전송 완료!`,'success');
+    }).catch(()=>{
+      setStatus('❌ 전송 실패. 인터넷 연결을 확인하세요.','error');
+    });
+
+    rolling = false;
+    document.getElementById('rollBtn').disabled = false;
+  },900);
+};
+
+function setStatus(msg, type){
+  const el = document.getElementById('statusMsg');
+  el.textContent = msg;
+  el.className = type;
+}
+
+renderTeams();
+</script>
+</body>
+</html>
